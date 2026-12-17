@@ -12,6 +12,7 @@
 # - Kubernetes
 # - Troubleshooting / SRE
 # - Password and credential management
+# - Multimedia codecs (Packman / GStreamer for Totem)
 #
 # Prerequisites:
 #   sudo zypper refresh
@@ -119,6 +120,18 @@
       - ansible
 
     # ========================================================
+    # MULTIMEDIA CODECS (PACKMAN FOR TOTEM / GSTREAMER)
+    # ========================================================
+    multimedia_packages:
+      - gstreamer-plugins-bad
+      - gstreamer-plugins-ugly
+      - gstreamer-plugins-ugly-codecs
+      - gstreamer-plugins-libav
+      - gstreamer-plugins-good
+      - gstreamer-plugins-good-extra
+      - libavcodec-full
+
+    # ========================================================
     # FLATPAK APPLICATIONS
     # ========================================================
     flatpak_apps:
@@ -176,6 +189,36 @@
         name: "{{ zypper_packages }}"
         state: present
         disable_recommends: true
+
+    # ========================================================
+    # MULTIMEDIA CODECS (PACKMAN FOR TOTEM / GSTREAMER)
+    # ========================================================
+    - name: Add Packman repository (openSUSE Tumbleweed)
+      community.general.zypper_repository:
+        name: packman
+        repo: https://ftp.fau.de/packman/suse/openSUSE_Tumbleweed/
+        priority: 70
+        auto_import_keys: true
+        autorefresh: true
+        enabled: true
+        state: present
+
+    - name: Refresh Packman repository metadata
+      ansible.builtin.command:
+        argv:
+          - zypper
+          - --non-interactive
+          - refresh
+          - packman
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Install GStreamer / FFmpeg codecs for Totem (MP4, MPEG-4, MKV)
+      community.general.zypper:
+        name: "{{ multimedia_packages }}"
+        state: present
+        disable_recommends: false
+      when: not ansible_check_mode
 
     # ========================================================
     # PODMAN USER SOCKET & DOCKER COMPATIBILITY
