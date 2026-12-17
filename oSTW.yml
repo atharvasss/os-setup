@@ -15,7 +15,7 @@
 #
 # Prerequisites:
 #   sudo zypper refresh
-#   sudo zypper install ansible
+#   sudo zypper install -y ansible-core python3-pip
 #   ansible-galaxy collection install community.general
 #
 # Validate:
@@ -25,7 +25,7 @@
 # Dry run:
 #   ansible-playbook -i localhost, oSTW.yml --check --diff --ask-become-pass
 #
-# Run:
+# Run (as your normal desktop user, NOT root):
 #   ansible-playbook -i localhost, oSTW.yml --ask-become-pass
 #
 # ============================================================
@@ -40,14 +40,20 @@
     # ========================================================
     # NORMAL USER INFORMATION
     # ========================================================
-
-    workstation_home: "{{ lookup('env', 'HOME') }}"
-    workstation_uid: "{{ lookup('pipe', 'id -u') | trim }}"
+    # Resolve the invoking non-root desktop user reliably even under sudo/become
+    workstation_user: >-
+      {{
+        ansible_env.SUDO_USER
+        | default(lookup('env', 'SUDO_USER'), true)
+        | default(ansible_user_id, true)
+      }}
+    workstation_home: "{{ lookup('env', 'HOME') if (lookup('env', 'HOME') != '/root') else '/home/' ~ workstation_user }}"
+    workstation_uid: "{{ lookup('pipe', 'id -u ' ~ workstation_user) | trim }}"
+    workstation_xdg_runtime: "/run/user/{{ workstation_uid }}"
 
     # ========================================================
     # ZYPPER PACKAGES
     # ========================================================
-
     zypper_packages:
       # Desktop utilities
       - ptyxis
@@ -67,8 +73,10 @@
       - libnotify
       - accountsservice
       - flatpak
+      - ca-certificates
+      - curl
 
-      # NEW — Password and credential management
+      # Password and credential management
       - gnome-keyring
       - gnome-keyring-pam
       - seahorse
@@ -87,7 +95,7 @@
       - openssh
 
       # Troubleshooting
-      - ShellCheck
+      - shellcheck
       - strace
       - stress-ng
       - lsof
@@ -113,33 +121,45 @@
     # ========================================================
     # FLATPAK APPLICATIONS
     # ========================================================
-
     flatpak_apps:
       - app.zen_browser.zen
       - com.mattjakeman.ExtensionManager
       - io.podman_desktop.PodmanDesktop
       - org.onlyoffice.desktopeditors
-      
+
     # ========================================================
     # PODMAN CONFIGURATION
     # ========================================================
-
-    podman_socket_path: "unix:///run/user/{{ workstation_uid }}/podman/podman.sock"
+    podman_socket_path: "unix://{{ workstation_xdg_runtime }}/podman/podman.sock"
     docker_host_line: 'export DOCKER_HOST="{{ podman_socket_path }}"'
 
   tasks:
     # ========================================================
-    # SYSTEM
+    # SYSTEM & REPOSITORY REFRESH
     # ========================================================
-
-    - name: Verify normal user configuration
+    - name: Verify playbook is invoked by a normal desktop user
       ansible.builtin.assert:
         that:
-          - workstation_home != "/root"
+          - workstation_user | length > 0
+          - workstation_user != "root"
           - workstation_uid != "0"
-        fail_msg: "Run this playbook as your normal desktop user, not directly as root."
+          - workstation_home != "/root"
+        fail_msg: >-
+          Run this playbook as your normal desktop user with --ask-become-pass,
+          not directly as root.
 
-    - name: Refresh Zypper repositories and metadata
+    - name: Ensure enabled repositories auto-refresh on openSUSE Tumbleweed
+      ansible.builtin.command:
+        argv:
+          - zypper
+          - --non-interactive
+          - modify-repo
+          - --refresh
+          - --enabled
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Refresh Zypper repository metadata
       ansible.builtin.command:
         argv:
           - zypper
@@ -151,7 +171,6 @@
     # ========================================================
     # PACKAGES
     # ========================================================
-
     - name: Install openSUSE workstation packages
       community.general.zypper:
         name: "{{ zypper_packages }}"
@@ -159,11 +178,11 @@
         disable_recommends: true
 
     # ========================================================
-    # PODMAN
+    # PODMAN USER SOCKET & DOCKER COMPATIBILITY
     # ========================================================
-
-    - name: Enable Podman user socket
-      become: false
+    - name: Enable and start Podman user socket
+      become: true
+      become_user: "{{ workstation_user }}"
       ansible.builtin.systemd:
         name: podman.socket
         scope: user
@@ -171,41 +190,45 @@
         enabled: true
       environment:
         HOME: "{{ workstation_home }}"
-        XDG_RUNTIME_DIR: "/run/user/{{ workstation_uid }}"
-        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ workstation_uid }}/bus"
-      when: not ansible_check_mode
-
-    # ========================================================
-    # DOCKER API COMPATIBILITY
-    # ========================================================
+        XDG_RUNTIME_DIR: "{{ workstation_xdg_runtime }}"
+        DBUS_SESSION_BUS_ADDRESS: "unix:path={{ workstation_xdg_runtime }}/bus"
+      when:
+        - not ansible_check_mode
+        - workstation_uid | length > 0
 
     - name: Configure Docker compatibility for Bash
-      become: false
+      become: true
+      become_user: "{{ workstation_user }}"
       ansible.builtin.lineinfile:
         path: "{{ workstation_home }}/.bashrc"
         line: "{{ docker_host_line }}"
         regexp: '^export DOCKER_HOST='
         state: present
         create: true
+        mode: "0644"
 
     - name: Configure Docker compatibility for login shells
-      become: false
+      become: true
+      become_user: "{{ workstation_user }}"
       ansible.builtin.lineinfile:
         path: "{{ workstation_home }}/.profile"
         line: "{{ docker_host_line }}"
         regexp: '^export DOCKER_HOST='
         state: present
         create: true
+        mode: "0644"
 
-    - name: Create user environment configuration directory
-      become: false
+    - name: Create user environment.d directory
+      become: true
+      become_user: "{{ workstation_user }}"
       ansible.builtin.file:
         path: "{{ workstation_home }}/.config/environment.d"
         state: directory
         mode: "0755"
 
     - name: Configure Docker compatibility for systemd user services
-      become: false
+      become: true
+      become_user: "{{ workstation_user }}"
       ansible.builtin.copy:
         dest: "{{ workstation_home }}/.config/environment.d/90-podman.conf"
         content: |
@@ -213,28 +236,41 @@
         mode: "0644"
 
     # ========================================================
-    # FLATHUB
+    # FLATHUB & FLATPAK APPLICATIONS
     # ========================================================
-
     - name: Configure Flathub user remote
-      become: false
+      become: true
+      become_user: "{{ workstation_user }}"
       community.general.flatpak_remote:
         name: flathub
         state: present
         flatpakrepo_url: https://dl.flathub.org/repo/flathub.flatpakrepo
         method: user
+      when: not ansible_check_mode
 
-    # ========================================================
-    # FLATPAK APPLICATIONS
-    # ========================================================
-
-    - name: Install Flatpak applications
-      become: false
+    - name: Install Flatpak applications for user
+      become: true
+      become_user: "{{ workstation_user }}"
       community.general.flatpak:
         name: "{{ flatpak_apps }}"
         remote: flathub
         method: user
         state: present
+      when: not ansible_check_mode
+
+    # ========================================================
+    # POST-RUN CHECKS
+    # ========================================================
+    - name: Check if any processes or services need restart after package changes
+      ansible.builtin.command:
+        argv:
+          - zypper
+          - ps
+          - -s
+      register: zypper_ps_result
+      changed_when: false
+      failed_when: false
+      when: not ansible_check_mode
 
 # ============================================================
 # END OF PLAYBOOK
