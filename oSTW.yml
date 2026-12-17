@@ -119,7 +119,6 @@
       - com.mattjakeman.ExtensionManager
       - io.podman_desktop.PodmanDesktop
       - org.onlyoffice.desktopeditors
-      - org.videolan.VLC
 
     # ========================================================
     # PODMAN CONFIGURATION
