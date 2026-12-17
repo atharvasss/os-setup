@@ -116,8 +116,6 @@
       # Infrastructure as Code
       - opentofu
 
-      # Configuration Management
-      - ansible
 
     # ========================================================
     # MULTIMEDIA CODECS (PACKMAN FOR TOTEM / GSTREAMER)
