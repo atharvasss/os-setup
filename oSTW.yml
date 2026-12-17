@@ -119,8 +119,7 @@
       - com.mattjakeman.ExtensionManager
       - io.podman_desktop.PodmanDesktop
       - org.onlyoffice.desktopeditors
-      - io.mpv.Mpv
-
+      
     # ========================================================
     # PODMAN CONFIGURATION
     # ========================================================
